@@ -2,7 +2,7 @@
 
 import type React from "react"
 import { useState } from "react"
-import { Plus, MoreHorizontal, X, Edit, Calendar, Trash2, ExternalLink, LayoutList, CalendarDays, MapIcon, MapPin, ListChecks, Table } from 'lucide-react'
+import { Plus, MoreHorizontal, X, Edit, Calendar, Trash2, ExternalLink, LayoutList, CalendarDays, MapIcon, MapPin, ListChecks, Table, Archive } from 'lucide-react'
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card } from "@/components/ui/card"
@@ -25,6 +25,7 @@ import { TimelineView } from "@/components/timeline-view"
 import { MapView } from "@/components/map-view"
 import { ProjectForm, type ProjectFormValues } from "@/components/project-form"
 import { BoardTableView } from "@/components/board-table-view"
+import { ArchiveView } from "@/components/archive-view"
 import { StoresView } from "@/components/stores-view"
 import { PjtProgressView } from "@/components/pjt-progress-view"
 import { ShuttenPlanView } from "@/components/shutten-plan-view"
@@ -55,7 +56,7 @@ export default function Home() {
   // Supabaseからデータを取得
   const { board, loading, error, refetch } = useBoardData()
 
-  const [viewMode, setViewMode] = useState<"pjt" | "board" | "shutten" | "timeline" | "map" | "stores">("board")
+  const [viewMode, setViewMode] = useState<"pjt" | "board" | "shutten" | "timeline" | "map" | "stores" | "archive">("board")
 
   // ボードのヨミ絞り込み（"all" or list.id）
   const [yomiFilter, setYomiFilter] = useState<string>("all")
@@ -112,6 +113,28 @@ export default function Home() {
         </Button>
       </div>
     )
+  }
+
+  // 「落ち（アーカイブ）」リスト＝失注/ネタ消滅。通常ビューからは除外し、専用ビューでのみ表示する
+  const isOchi = (title: string) => /落ち|アーカイブ/.test(title)
+  const activeLists = board.lists.filter((l) => !isOchi(l.title))
+  const activeBoard = { ...board, lists: activeLists }
+  const dyomiList = board.lists.find((l) => l.title.includes("Dヨミ")) ?? null
+  const archivedCards = board.lists
+    .filter((l) => isOchi(l.title))
+    .flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))
+
+  // アーカイブ（落ち）から復元：Dヨミへ戻す
+  const handleRestore = async (card: CardType) => {
+    const target = dyomiList ?? activeLists[activeLists.length - 1] ?? board.lists[0]
+    if (!target) return
+    try {
+      const count = await getCardCount(target.id)
+      await moveCard(card.id, target.id, count)
+      refetch()
+    } catch (err) {
+      console.error("復元エラー:", err)
+    }
   }
 
   const addCard = async (listId: string) => {
@@ -456,6 +479,15 @@ export default function Home() {
                 <LayoutList className="w-4 h-4 mr-2" />
                 店舗一覧表
               </Button>
+              <Button
+                variant={viewMode === "archive" ? "secondary" : "ghost"}
+                size="sm"
+                onClick={() => setViewMode("archive")}
+                className={viewMode === "archive" ? "bg-[#163f85] hover:bg-[#10305f]" : "hover:bg-[#163f85]"}
+              >
+                <Archive className="w-4 h-4 mr-2" />
+                落ち
+              </Button>
               <div className="w-px h-6 bg-white/30 mx-1" />
               <Button
                 size="sm"
@@ -483,10 +515,10 @@ export default function Home() {
                     : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"
                 }`}
               >
-                全て ({board.lists.reduce((n, l) => n + l.cards.length, 0)})
+                全て ({activeLists.reduce((n, l) => n + l.cards.length, 0)})
               </button>
               {board.lists
-                .filter((list) => !/設営/.test(list.title))
+                .filter((list) => !/設営/.test(list.title) && !isOchi(list.title))
                 .map((list) => (
                   <button
                     key={list.id}
@@ -505,7 +537,7 @@ export default function Home() {
             {/* プロジェクト一覧（行形式のテーブル） */}
             <BoardTableView
               rows={board.lists
-                .filter((l) => yomiFilter === "all" || l.id === yomiFilter)
+                .filter((l) => !isOchi(l.title) && (yomiFilter === "all" || l.id === yomiFilter))
                 .flatMap((l) => l.cards.map((c) => ({ card: c, listTitle: l.title })))
                 .sort((a, b) => {
                   const yr = yomiRank(a.listTitle) - yomiRank(b.listTitle)
@@ -522,27 +554,36 @@ export default function Home() {
         ) : viewMode === "shutten" ? (
           <div className="flex-1 overflow-auto min-h-0 bg-white">
             <ShuttenPlanView
-              cards={board.lists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))}
+              cards={activeLists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))}
               onRefetch={refetch}
             />
           </div>
         ) : viewMode === "timeline" ? (
           <div className="flex-1 p-2 sm:p-4 overflow-x-auto min-h-0 bg-white">
-            <TimelineView board={board} />
+            <TimelineView board={activeBoard} />
           </div>
         ) : viewMode === "map" ? (
           <div className="bg-white" style={{ height: "calc(100vh - 72px)" }}>
-            <MapView cards={board.lists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))} />
+            <MapView cards={activeLists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))} />
           </div>
         ) : viewMode === "stores" ? (
           <StoresView
-            cards={board.lists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))}
+            cards={activeLists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))}
             onRefetch={refetch}
             onEditCard={handleCardDoubleClick}
           />
+        ) : viewMode === "archive" ? (
+          <div className="flex-1 overflow-auto min-h-0 bg-white">
+            <ArchiveView
+              cards={archivedCards}
+              onOpen={handleCardDoubleClick}
+              onRestore={handleRestore}
+              onDelete={(card) => handleDeleteClick(card.id, card.list_id)}
+            />
+          </div>
         ) : (
           <PjtProgressView
-            cards={board.lists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))}
+            cards={activeLists.flatMap((l) => l.cards.map((c) => ({ ...c, listTitle: l.title })))}
           />
         )}
       </div>
